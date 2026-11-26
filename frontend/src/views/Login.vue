@@ -65,6 +65,7 @@ const accounts = [
   { u: 'crew', label: '班组长 王强（一班）' },
   { u: 'crew3', label: '班组长 陈丽（三班）' },
   { u: 'reviewer', label: '复核员 郑衡' },
+  { u: 'keeper', label: '仓管员 孙验收' },
 ]
 
 function quick(u) {

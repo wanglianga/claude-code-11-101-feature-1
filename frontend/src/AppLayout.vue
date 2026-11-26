@@ -13,6 +13,7 @@
         <router-link to="/permits">📝 占道申请与审批</router-link>
         <router-link to="/field">🚧 现场布控确认</router-link>
         <router-link to="/crew">👷 班组进退场</router-link>
+        <router-link to="/guardrail">🛡 护栏拆换·临防借用</router-link>
         <router-link to="/review">✅ 复核通车</router-link>
         <router-link to="/simulator">📡 布控模拟器</router-link>
       </nav>

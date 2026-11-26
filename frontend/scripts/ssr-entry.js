@@ -18,6 +18,7 @@ const Permits = (await import('../src/views/Permits.vue')).default
 const PermitDetail = (await import('../src/views/PermitDetail.vue')).default
 const FieldBoard = (await import('../src/views/FieldBoard.vue')).default
 const CrewBoard = (await import('../src/views/CrewBoard.vue')).default
+const GuardrailBoard = (await import('../src/views/GuardrailBoard.vue')).default
 const ReviewBoard = (await import('../src/views/ReviewBoard.vue')).default
 const Simulator = (await import('../src/views/Simulator.vue')).default
 
@@ -57,6 +58,7 @@ for (const [name, View, path] of [
   ['PermitDetail(A)', PermitDetail, '/permits/1'],
   ['FieldBoard', FieldBoard, '/'],
   ['CrewBoard', CrewBoard, '/'],
+  ['GuardrailBoard', GuardrailBoard, '/guardrail'],
   ['ReviewBoard', ReviewBoard, '/'],
   ['Simulator', Simulator, '/'],
 ]) {

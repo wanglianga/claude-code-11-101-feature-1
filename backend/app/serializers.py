@@ -25,6 +25,7 @@ from .services.geometry import (
     merge_intervals,
     organize_interval,
 )
+from .services.guardrail import guardrail_board
 from .services.workflow import unconfirmed_items, withdraw_blockers
 
 STATUS_LABELS = {
@@ -419,5 +420,6 @@ def board(db: Session) -> dict:
         "commands": command_out,
         "receipts": receipt_out,
         "geometry_example": geometry_example(),
+        "guardrail": guardrail_board(db),
         "status_labels": STATUS_LABELS,
     }

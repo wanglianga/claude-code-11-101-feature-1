@@ -370,3 +370,236 @@ class OpeningConfirmation(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     permits: Mapped[list[Permit]] = relationship(secondary=opening_permit_links)
+
+
+# ====================================================================
+# 护栏拆换工单 + 临时防护借用（101-feature-1 新增，全部为虚构模拟）
+# ====================================================================
+
+
+class GuardrailOrder(Base):
+    """临崖侧护栏拆换工单：一段虚构 20m 边界 = 4 个连续 5m 区段。"""
+
+    __tablename__ = "guardrail_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    title: Mapped[str] = mapped_column(String(200))
+    permit_id: Mapped[int | None] = mapped_column(
+        ForeignKey("permits.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    road_id: Mapped[int] = mapped_column(ForeignKey("roads.id"), index=True)
+    side: Mapped[str] = mapped_column(String(16), default="cliff")  # cliff 临崖侧
+    boundary_start_m: Mapped[int] = mapped_column(Integer)
+    boundary_end_m: Mapped[int] = mapped_column(Integer)
+    segment_m: Mapped[int] = mapped_column(Integer, default=5)
+    segment_count: Mapped[int] = mapped_column(Integer, default=4)
+    # cycle 单模块循环挪用 / full_cover 多模块整段覆盖并行换装
+    method: Mapped[str] = mapped_column(String(16), default="cycle")
+    # in_progress 拆换中 / completed 四段永久件验收且临防全撤
+    status: Mapped[str] = mapped_column(String(16), default="in_progress", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    pieces: Mapped[list["GuardrailPiece"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan",
+        order_by="GuardrailPiece.seg_index",
+    )
+    placements: Mapped[list["TempPlacement"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan"
+    )
+    scans: Mapped[list["GuardrailScan"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan"
+    )
+
+
+class GuardrailPiece(Base):
+    """一块 5m 护栏（对应一个区段）的旧件 / 新件状态。
+
+    只有“已验收旧护栏 / 已验收新护栏 / 已落实临防模块”计入覆盖：
+    - old_state=accepted 才覆盖；removed 不覆盖；
+    - new_state=accepted 才覆盖；received/installed/failed 均未验收合格，不覆盖。
+    """
+
+    __tablename__ = "guardrail_pieces"
+    __table_args__ = (
+        UniqueConstraint("order_id", "seg_index", name="uq_piece_order_seg"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("guardrail_orders.id", ondelete="CASCADE"), index=True
+    )
+    seg_index: Mapped[int] = mapped_column(Integer)  # 1..4
+    start_m: Mapped[int] = mapped_column(Integer)
+    end_m: Mapped[int] = mapped_column(Integer)
+
+    # accepted 已验收旧护栏（完好、覆盖中） / removed 已扫码拆除（物理缺口）
+    old_state: Mapped[str] = mapped_column(String(16), default="accepted", index=True)
+    old_removed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    old_removed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # none 未装 / received 永久件已扫码接收 / installed 新装就位待验收 /
+    # accepted 验收合格（覆盖） / failed 验收不合格（缺口仍在）
+    new_state: Mapped[str] = mapped_column(String(16), default="none", index=True)
+    permanent_received: Mapped[bool] = mapped_column(Boolean, default=False)
+    permanent_receipt_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    permanent_received_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )
+    permanent_received_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    # none / qualified 连接验收合格 / unqualified 连接验收不合格
+    connection_result: Mapped[str] = mapped_column(String(16), default="none")
+    connection_scan_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    accepted_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    accept_note: Mapped[str] = mapped_column(Text, default="")
+    rework_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    order: Mapped[GuardrailOrder] = relationship(back_populates="pieces")
+
+
+class TempModule(Base):
+    """5m 临时防护模块库存。
+
+    status:
+    - available 在库且经仓管收验，可借用；
+    - held 已借出 / 在场或在边界使用（含在段、现场待挪用、退仓在途）；
+    - return_pending 已撤出现场、待仓管收验（不可再次借用）。
+    具体“物料所在位置”由有效借用单 + 最新布放记录推导。
+    """
+
+    __tablename__ = "temp_modules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    length_m: Mapped[int] = mapped_column(Integer, default=5)
+    # available / held / return_pending
+    status: Mapped[str] = mapped_column(String(20), default="available", index=True)
+    # 乐观锁版本：两个班组同时申请同一模块时串行化
+    version: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class TempLoan(Base):
+    """临防模块借用 / 占用单。同一模块至多一张 active 借用单。
+
+    order_id 为空时表示被“其他占道作业”引用（occupation_code 记录其占道单号），
+    这类模块不能被护栏班组抢走。
+    """
+
+    __tablename__ = "temp_loans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    module_id: Mapped[int] = mapped_column(ForeignKey("temp_modules.id"), index=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("guardrail_orders.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"), nullable=True)
+    borrower_name: Mapped[str] = mapped_column(String(64), default="")
+    # 其他占道作业引用号（order_id 为空时使用）
+    occupation_code: Mapped[str] = mapped_column(String(48), default="")
+    purpose: Mapped[str] = mapped_column(Text, default="")
+    # active 占用中 / closed 已退仓并经仓管收验
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    received_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class TempPlacement(Base):
+    """一个临防模块在某区段的一次布放 / 挪用。
+
+    status:
+    - planned 计划中（不算覆盖）；
+    - reported 现场已扫码上报“临防位置”，但安装/位置回执未确认（仍不算覆盖）；
+    - effective 回执确认“已落实”，此刻起按区间计入并集覆盖；
+    - removed 已扫码撤除（不再覆盖）。
+    """
+
+    __tablename__ = "temp_placements"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("guardrail_orders.id", ondelete="CASCADE"), index=True
+    )
+    module_id: Mapped[int] = mapped_column(ForeignKey("temp_modules.id"), index=True)
+    loan_id: Mapped[int | None] = mapped_column(ForeignKey("temp_loans.id"), nullable=True)
+    seg_index: Mapped[int] = mapped_column(Integer, index=True)
+    start_m: Mapped[int] = mapped_column(Integer)
+    end_m: Mapped[int] = mapped_column(Integer)
+    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"), nullable=True)
+
+    # planned / reported / effective / removed / receipt_rejected
+    status: Mapped[str] = mapped_column(String(20), default="planned", index=True)
+
+    reported_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    reported_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    effective_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    effective_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    removed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    remove_scan_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    order: Mapped[GuardrailOrder] = relationship(back_populates="placements")
+
+
+class TempClaim(Base):
+    """班组对某模块的“挪用申请 / 锁定”。同一模块至多一条 granted 申领。
+
+    用于跨班组互锁：两个班组申请挪同一模块时，第一条 granted，
+    第二条在行锁 + 唯一有效申领检查下被 409 拒绝。
+    """
+
+    __tablename__ = "temp_claims"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    module_id: Mapped[int] = mapped_column(ForeignKey("temp_modules.id"), index=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("guardrail_orders.id", ondelete="CASCADE"), nullable=True
+    )
+    seg_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"), nullable=True)
+    applicant_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    # granted 锁定中 / released 已释放或已消费
+    status: Mapped[str] = mapped_column(String(16), default="granted", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    released_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class GuardrailScan(Base):
+    """四类扫码记录 + 仓管收验等附加扫码；scan_no 唯一保证重传幂等。
+
+    kind:
+    - old_removal 旧件拆除
+    - connection_acceptance 连接验收（result=qualified/unqualified）
+    - temp_position 临防位置（现场上报 / 回执确认）
+    - permanent_receipt 永久件接收
+    - temp_remove 临防撤除
+    - warehouse_receive 仓管收验
+    - module_claim 挪用申请
+    """
+
+    __tablename__ = "guardrail_scans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    scan_no: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("guardrail_orders.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    seg_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    module_id: Mapped[int | None] = mapped_column(ForeignKey("temp_modules.id"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    # recorded / qualified / unqualified / confirmed / rejected
+    result: Mapped[str] = mapped_column(String(16), default="recorded")
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    team_id: Mapped[int | None] = mapped_column(ForeignKey("teams.id"), nullable=True)
+    payload: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    # applied 已应用 / duplicate 重复扫码（幂等，状态不变）
+    disposition: Mapped[str] = mapped_column(String(16), default="applied", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    order: Mapped[GuardrailOrder | None] = relationship(back_populates="scans")

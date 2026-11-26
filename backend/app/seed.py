@@ -26,6 +26,7 @@ def seed_baseline(db) -> dict:
         ("crew", "班组长·王强", "crew", 1),   # team 一班 id 通常为 1
         ("crew3", "班组长·陈丽", "crew", 2),
         ("reviewer", "复核员·郑衡", "reviewer", None),
+        ("keeper", "仓管员·孙验收", "keeper", None),
     ]
 
     # ---------------- 道路
@@ -101,6 +102,10 @@ def seed_baseline(db) -> dict:
         ("YG-2026-004", "K1+900–K2+200 第三车道绿化修剪（D·冲突样例）", 3, 1900, 2200,
          tomorrow_start, tomorrow_end, "unit100", t2.id, "陈丽", "13800000003",
          "与 A 作业区间重叠且位于不同车道，批准时必须因“同一位置最多封闭一条”被拦截"),
+        ("YG-2026-005", "K5+200–K5+220 临崖侧护栏拆换主任务（G·20m）", 3, 5200, 5220,
+         start_today, end_today, "precise", t1.id, "王强", "13800000001",
+         "虚构 20m 临崖边界=4×5m；护栏拆换工单 HL-2026-01 挂接本许可，"
+         "临防未撤净/新件未验收时阻断本主任务的恢复通车许可"),
     ]
     dispatcher = db.scalar(select(User).where(User.username == "dispatcher"))
     for code, title, lane, ws, we, ws_at, we_at, strategy, team_id, contact, phone, note in permits_spec:
@@ -126,6 +131,12 @@ def seed_baseline(db) -> dict:
         )
 
     db.commit()
+
+    # 护栏拆换工单 + 临防模块库存/借用基线（101-feature-1）
+    from .services.guardrail import seed_guardrail
+
+    seed_guardrail(db)
+
     return {"road_id": road.id}
 
 
@@ -167,6 +178,10 @@ def init_db(reset: bool = False, with_demo: bool = True) -> None:
         exists = db.scalar(select(User).limit(1))
         if exists and not reset:
             print("seed skipped: data already exists")
+            # 兼容旧数据卷：基线账号/许可已存在时，仍幂等补齐本迭代的护栏工单与临防库存
+            from .services.guardrail import seed_guardrail
+
+            seed_guardrail(db)
             return
         seed_baseline(db)
         if with_demo:

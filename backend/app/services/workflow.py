@@ -414,9 +414,12 @@ def withdraw(db: Session, permit: Permit, user):
 
 
 def opening_precheck(db: Session, anchor: Permit) -> dict:
+    from .guardrail import permit_guardrail_block
+
     group_ids = sharing_group_permit_ids(db, anchor.id)
     group = []
     all_clear = True
+    guardrail_blocks = []
     for pid in sorted(group_ids):
         p = db.get(Permit, pid)
         wb = withdraw_blockers(db, p)
@@ -424,10 +427,14 @@ def opening_precheck(db: Session, anchor: Permit) -> dict:
             {"item_id": i.id, "name": i.name, "category": i.category}
             for i in unconfirmed_items(db, p)
         ]
+        gr_block = permit_guardrail_block(db, p.id)
+        guardrail_ok = gr_block is None or gr_block["can_open_guardrail"]
+        if gr_block is not None and not guardrail_ok:
+            guardrail_blocks.append(gr_block)
         is_withdrawn = p.status == "withdrawn"
         # 撤场登记后 session 已是 withdrawn，这里只核对“无人在场、无设备未撤”
         own_clear = not wb["people_on_site"] and not wb["equipment_on_site"]
-        can = is_withdrawn and own_clear and not item_missing
+        can = is_withdrawn and own_clear and not item_missing and guardrail_ok
         all_clear = all_clear and can
         group.append(
             {
@@ -442,7 +449,8 @@ def opening_precheck(db: Session, anchor: Permit) -> dict:
                 "people_on_site": wb["people_on_site"],
                 "equipment_on_site": wb["equipment_on_site"],
                 "missing_controls": item_missing,
-                "required_action": _required_action(p, wb, item_missing),
+                "guardrail": gr_block,
+                "required_action": _required_action(p, wb, item_missing, gr_block),
             }
         )
 
@@ -495,16 +503,17 @@ def opening_precheck(db: Session, anchor: Permit) -> dict:
         "can_open": all_clear,
         "group": group,
         "shared_zones": shared_zones,
+        "guardrail_blocks": guardrail_blocks,
         "scope": scope,
         "message": (
             "联合通车条件已满足，可由复核员签发恢复通车确认"
             if all_clear
-            else "联合通车组内仍有许可未完成撤场/清点，暂不能生成恢复通车确认"
+            else "联合通车组内仍有许可未完成撤场/清点，或护栏拆换边界未闭合，暂不能生成恢复通车确认"
         ),
     }
 
 
-def _required_action(p: Permit, wb: dict, missing_items: list) -> str:
+def _required_action(p: Permit, wb: dict, missing_items: list, gr_block: dict | None = None) -> str:
     if p.status == "active":
         if wb["people_on_site"]:
             names = "、".join(x["name"] for x in wb["people_on_site"])
@@ -518,6 +527,9 @@ def _required_action(p: Permit, wb: dict, missing_items: list) -> str:
         return "班组须签到开工并完成撤场"
     if p.status == "revoked":
         return "调度员须重新核发许可并重新确认控制"
+    # 已撤场后，护栏拆换闭合情况成为通车前的关键阻断
+    if gr_block is not None and not gr_block.get("can_open_guardrail", True):
+        return gr_block["message"]
     if p.status == "withdrawn":
         return "等待复核员签发联合恢复通车确认"
     if p.status == "opened":
